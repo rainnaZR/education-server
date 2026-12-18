@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 仅连接本项目的隔离 Docker MySQL（127.0.0.1:13306），不访问宿主机本地 3306
+    url: jdbc:mysql://127.0.0.1:13306/education?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:education}
+    password: ${MYSQL_PASSWORD:education_local}
+  flyway:
+    # dev 环境额外加载本地测试账号种子数据
+    locations: classpath:db/migration,classpath:db/seed

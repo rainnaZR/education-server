@@ -1,0 +1,36 @@
+name: education-server-local
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: education-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-education_root_local}
+      MYSQL_DATABASE: education
+      MYSQL_USER: education
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-education_local}
+    ports:
+      # 与本机 3306 及其他项目隔离，仅监听本机回环地址
+      - '127.0.0.1:13306:3306'
+    volumes:
+      - education_mysql_data:/var/lib/mysql
+    networks:
+      - education_network
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'mysqladmin ping -h 127.0.0.1 -u root -p${MYSQL_ROOT_PASSWORD:-education_root_local} --silent',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  education_mysql_data:
+    name: education_mysql_data
+
+networks:
+  education_network:
+    name: education_network
