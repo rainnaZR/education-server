@@ -56,11 +56,22 @@ docker compose ps
 | POST | `/api/auth/login` | 否 | 入参 `{ "username", "password" }`，返回 `{ token, user }` |
 | POST | `/api/auth/logout` | 是 | 退出登录（JWT 无状态，前端清本地 token） |
 | GET | `/api/auth/me` | 是 | 获取当前登录用户信息 |
+| GET/POST | `/api/admin/units` | ADMIN | 单元分页查询 / 新增 |
+| PUT/DELETE | `/api/admin/units/{id}` | ADMIN | 单元编辑 / 删除（存在单词时不允许删除） |
+| GET/POST | `/api/admin/vocabularies` | ADMIN | 单词分页查询 / 新增 |
+| PUT/DELETE | `/api/admin/vocabularies/{id}` | ADMIN | 单词编辑 / 删除（同时删除学习记录） |
+| GET | `/api/admin/vocabularies/import-template` | ADMIN | 下载 `.xlsx` 单词导入模板 |
+| POST | `/api/admin/vocabularies/import?unitId=` | ADMIN | 上传 `.xlsx` 批量导入（整批校验，有错误行不导入） |
+| GET | `/api/student/units` | STUDENT | 学生端启用单元列表及学习进度 |
+| GET | `/api/student/units/{unitId}/vocabularies` | STUDENT | 单元单词列表及个人掌握度 |
+| POST | `/api/student/vocabularies/{id}/card` | STUDENT | 记忆卡自评（`KNOWN` / `FUZZY` / `UNKNOWN`） |
+| POST | `/api/student/vocabularies/{id}/dictation` | STUDENT | 听音写词提交与判分 |
 
 - 认证请求头：`Authorization: Bearer <token>`
 - 未登录 / token 失效：HTTP 401，响应体 `{"code":401,"data":null,"message":"未登录或登录已过期"}`
+- 角色越权（学生访问 `/api/admin/**` 或管理员访问 `/api/student/**`）：HTTP 403
 - 参数校验错误：HTTP 400，`code = 400`
-- 业务失败（如登录失败）：HTTP 200，`code = 1001`，`message = "账号或密码错误"`
+- 业务失败（如登录失败）：HTTP 200，`code = 1001`，`message = "账号或密码错误"`；内容模块业务码 2xxx（2001 单元不存在、2002 单元序号重复、2003 单元下有单词、2010 单词不存在、2011 单词重复、2020/2021 导入文件问题）
 - CORS 允许：`http://localhost:5173`、`http://localhost:5174`、`http://localhost:5175`
 
 接口文档（启动后）：
@@ -92,9 +103,11 @@ src/main/java/com/education/
 ├─ config/       SecurityConfig / OpenApiConfig
 ├─ security/     JwtTokenProvider / JwtAuthenticationFilter / LoginUser / 401/403 处理器
 ├─ auth/         AuthController / AuthService / dto
-└─ user/         SysUser / SysUserMapper
+├─ user/         SysUser / SysUserMapper
+└─ study/        单元、单词、学习记录（entity / mapper / dto / service / controller）
 src/main/resources/
 ├─ application.yml / application-dev.yml / application-prod.yml
-└─ db/migration/V1__初始化用户表.sql
-   db/seed/V2__初始化开发测试账号.sql
+├─ db/migration/V1__初始化用户表.sql
+├─ db/migration/V3__新增学习单元单词与学习记录表.sql
+└─ db/seed/V2__初始化开发测试账号.sql
 ```
