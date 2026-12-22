@@ -10,9 +10,9 @@
 
 education-server 是教育项目的后端服务，与前端仓库 `education-web` 独立开发、独立部署，通过 `/api` 接口约定联调。
 
-- 管理端即家长端：使用 `ADMIN` 角色登录，后续管理学生、课程、作业等数据；
-- 学生端：PC 端与 H5 端共用 `STUDENT` 角色；
-- 当前首版范围仅包含**登录基座**：账号密码登录、JWT 鉴权、当前用户信息、退出登录。
+- 管理端（家长端）：使用 `ADMIN` 角色登录，维护 9 学科平铺的单元与英语单词，后续扩展知识点/题目与学情报告；
+- 学生端：PC 端与 H5 端共用 `STUDENT` 角色，按学科查看单元、学习英语单词、记忆卡自评与听音写词；
+- 当前范围（v0.1）：账号密码登录、JWT 鉴权与角色路径隔离（`/api/admin/**` 仅 ADMIN、`/api/student/**` 仅 STUDENT）、单元 CRUD（9 学科平铺、按学科/学期/标题筛选）、英语单词 CRUD/模板下载/Excel 导入、学生端单元与单词学习记录（掌握度/自评/听写）。
 
 ### 1.2 关键约束
 
@@ -34,9 +34,11 @@ education-web (前端 monorepo，独立仓库)
         ▼
 education-server (Spring Boot 3.5 单体服务，端口 8080)
         │
-        ├─ Spring Security 6（无状态 JWT 过滤链）
-        ├─ AuthController / AuthService
-        ├─ SysUserMapper（MyBatis-Plus）
+        ├─ Spring Security 6（无状态 JWT 过滤链 + 路径角色规则）
+        ├─ auth/          AuthController / AuthService（登录 / 退出 / 当前用户）
+        ├─ study/         StudyUnit / Vocabulary / VocabularyLearning 业务与接口
+        ├─ user/          SysUserMapper（MyBatis-Plus）
+        │                 （英语单词 Excel 导入基于 Apache POI）
         ▼
 education-mysql（Docker 容器，127.0.0.1:13306，独立卷/网络）
 ```
@@ -60,15 +62,20 @@ education-server/
    │  │  ├─ security/             JwtTokenProvider / JwtAuthenticationFilter / LoginUser
    │  │  │                        RestAuthenticationEntryPoint / RestAccessDeniedHandler
    │  │  ├─ auth/                 AuthController / AuthService / dto
-   │  │  └─ user/                 entity/SysUser、mapper/SysUserMapper
+   │  │  ├─ user/                 entity/SysUser、mapper/SysUserMapper
+   │  │  └─ study/                entity / mapper / dto / service / controller（单元、单词、学习记录）
+   │  │     ├─ controller/        AdminUnitController / AdminVocabularyController / StudentStudyController
+   │  │     ├─ service/           StudyUnitService / VocabularyService / VocabularyLearningService
+   │  │     └─ entity/            StudyUnit / Vocabulary / VocabularyLearning
    │  └─ resources/
-   │     ├─ application.yml       公共配置（端口、JWT、CORS、Flyway、MyBatis-Plus）
+   │     ├─ application.yml       公共配置（端口、JWT、CORS、Flyway、multipart 5MB、MyBatis-Plus）
    │     ├─ application-dev.yml   dev 数据源（127.0.0.1:13306）与 seed 目录
    │     ├─ application-prod.yml  生产数据源环境变量、关闭 Swagger
    │     └─ db/
    │        ├─ migration/V1__初始化用户表.sql
+   │        ├─ migration/V3__新增学习单元单词与学习记录表.sql
    │        └─ seed/V2__初始化开发测试账号.sql
-   └─ (首版未包含单元测试)
+   └─ (当前无单元测试文件)
 ```
 
 ### 2.3 分层与职责
@@ -80,6 +87,7 @@ education-server/
 | `security` | JWT 签发解析、认证过滤器、登录用户上下文、401/403 JSON 处理器 | 框架安全基础设施 |
 | `auth` | 登录/退出/当前用户接口与业务 | 依赖 security、user |
 | `user` | 用户实体与 Mapper | MyBatis-Plus BaseMapper |
+| `study` | 学科平铺的单元、单词、学习记录；Excel 导入 | 依赖 user（学生身份取 JWT 用户 ID）；不依赖角色权限表 |
 
 ## 3. 技术选型
 
@@ -92,7 +100,8 @@ education-server/
 | 数据库 | MySQL 8.4（Docker） | 独立隔离实例 |
 | 数据库迁移 | Flyway（`flyway-core` + `flyway-mysql`） | 迁移脚本版本化管理 |
 | 认证 | Spring Security 6 + JJWT 0.12.7 | 无状态 `STATELESS`，显式 HS256 签名 |
-| 接口文档 | springdoc-openapi 2.10.2 | Swagger UI + OpenAPI JSON |
+| 接口文档 | springdoc-openapi 2.10.2 | Swagger UI + OpenAPI JSON（含 bearerAuth） |
+| Excel 导入导出 | Apache POI 5.5.1（`poi-ooxml`） | 单词 `.xlsx` 模板下载与批量导入解析 |
 | 其他 | Lombok、Bean Validation | 减少样板代码与参数校验 |
 
 ## 4. 本地开发依赖与环境隔离
@@ -162,6 +171,64 @@ education-server/
 
 密码使用 BCrypt（`$2a$` 前缀）存储；生产环境不加载 seed 脚本。
 
+### 5.4 学习单元表 `study_unit`
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | BIGINT UNSIGNED | 主键，自增 | 单元 ID |
+| `subject` | VARCHAR(32) | NOT NULL，联合唯一 | 学科（9 科平铺：语文/数学/英语/物理/化学/生物/历史/地理/道德与法治） |
+| `textbook_version` | VARCHAR(64) | NOT NULL，联合唯一 | 教材版本（如人教版） |
+| `semester` | VARCHAR(32) | NOT NULL，联合唯一，普通索引 | 学期（如八年级上册） |
+| `unit_no` | INT | NOT NULL，联合唯一 | 单元序号 |
+| `title` | VARCHAR(128) | NOT NULL | 单元标题 |
+| `is_current` | TINYINT | NOT NULL，默认 0 | 是否当前学习单元：1/0；同范围设为当前时自动取消其他单元 |
+| `sort_order` | INT | NOT NULL，默认 0 | 排序值，越小越靠前 |
+| `status` | TINYINT | NOT NULL，默认 1 | 1-启用，0-停用（学生端只返回启用） |
+| `created_at` / `updated_at` | DATETIME | 默认当前时间 / 自动刷新 | 时间戳 |
+
+唯一约束 `uk_study_unit_no (subject, textbook_version, semester, unit_no)`；存在关联单词时禁止删除。
+
+### 5.5 单词表 `vocabulary`
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | BIGINT UNSIGNED | 主键，自增 | 单词 ID |
+| `unit_id` | BIGINT UNSIGNED | NOT NULL，联合唯一/索引 | 所属单元 ID |
+| `word` | VARCHAR(128) | NOT NULL，联合唯一 | 单词/短语 |
+| `phonetic` | VARCHAR(128) | 可空 | 音标 |
+| `part_of_speech` | VARCHAR(32) | 可空 | 词性 |
+| `meaning` | VARCHAR(500) | NOT NULL | 释义 |
+| `example` | VARCHAR(1000) | 可空 | 例句 |
+| `collocation` | VARCHAR(500) | 可空 | 固定搭配 |
+| `difficulty` | VARCHAR(16) | NOT NULL，默认 `BASIC` | 难度：BASIC-基础，IMPROVE-提高，TRICKY-易错 |
+| `audio_url` | VARCHAR(500) | 可空 | 发音音频地址；为空时前端用浏览器 speechSynthesis 兜底 |
+| `sort_order` | INT | NOT NULL，默认 0 | 排序值 |
+| `created_at` / `updated_at` | DATETIME | 默认当前时间 / 自动刷新 | 时间戳 |
+
+唯一约束 `uk_vocabulary_unit_word (unit_id, word)`；删除单词时同步删除其学习记录。
+
+### 5.6 学生单词学习记录表 `vocabulary_learning`
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | BIGINT UNSIGNED | 主键，自增 | 记录 ID |
+| `student_id` | BIGINT UNSIGNED | NOT NULL，联合唯一/索引 | 学生用户 ID（来自 JWT） |
+| `vocabulary_id` | BIGINT UNSIGNED | NOT NULL，联合唯一/索引 | 单词 ID |
+| `mastery` | TINYINT | NOT NULL，默认 0 | 掌握度：0-未学，1-认识，2-会拼，3-会用 |
+| `card_status` | VARCHAR(16) | 可空 | 最近记忆卡自评：KNOWN/FUZZY/UNKNOWN |
+| `dictation_correct_count` | INT | NOT NULL，默认 0 | 听写正确次数 |
+| `dictation_wrong_count` | INT | NOT NULL，默认 0 | 听写错误次数 |
+| `last_study_at` | DATETIME | 可空 | 最近学习时间 |
+| `created_at` / `updated_at` | DATETIME | 默认当前时间 / 自动刷新 | 时间戳 |
+
+唯一约束 `uk_vocabulary_learning_student_vocab (student_id, vocabulary_id)`。掌握度规则：记忆卡自评 KNOWN 时 mastery 至少提升到 1；听写正确时至少提升到 2；当前不做自动降级（后续由复习引擎统一演进）。
+
+### 5.7 迁移策略与无外键约束
+
+- Flyway 迁移已应用至 v3（`V1` 用户表、`V2` 开发种子、`V3` 单元/单词/学习记录）；
+- 所有表不建外键，删除保护与级联清理由业务层保证；
+- 字段名避免数据库保留字（角色字段使用 `role_code`，状态用 `status` 等非保留字）。
+
 ## 6. 认证与安全架构
 
 ### 6.1 JWT 设计（`JwtTokenProvider`）
@@ -185,8 +252,9 @@ education-server/
    - CSRF 关闭、表单登录关闭、无状态会话（`SessionCreationPolicy.STATELESS`）
    - CORS 允许前端三端本地地址、允许凭证、预检缓存 3600s
    - 放行路径：`OPTIONS /**`、`/api/auth/login`、`/error`、`/v3/api-docs/**`、`/swagger-ui/**`、`/swagger-ui.html`
+   - 角色路径规则：`/api/admin/**` 仅 `ADMIN`（hasRole）、`/api/student/**` 仅 `STUDENT`（hasRole）
    - 其余路径一律需要认证
-   - 已认证但无权限由 `RestAccessDeniedHandler` 返回 403 JSON
+   - 角色不符由 `RestAccessDeniedHandler` 返回 HTTP 403 JSON
    - 排除 `UserDetailsServiceAutoConfiguration`，不生成默认内存用户
    - `@EnableMethodSecurity` 已开启，后续接口可直接使用 `@PreAuthorize`
    - 密码编码器：`BCryptPasswordEncoder`
@@ -238,7 +306,16 @@ POST /api/auth/login
 | 401 | 401 | 未登录或登录已过期 | 缺少/非法/过期 token |
 | 403 | 403 | 无权限访问 | 已认证但无权限 |
 | 1001 | 200 | 账号或密码错误 | 登录失败（账号不存在/密码错误/账号禁用） |
+| 2001 | 200 | 单元不存在 | 编辑/删除/单词关联单元时单元 ID 不存在 |
+| 2002 | 200 | 该学期下单元序号已存在 | 同一学科+教材版本+学期下 unitNo 重复 |
+| 2003 | 200 | 该单元下存在单词，请先删除单词 | 删除仍有单词的单元 |
+| 2010 | 200 | 单词不存在 | 编辑/删除单词或学生学习提交时 ID 不存在 |
+| 2011 | 200 | 该单元下单词已存在 | 同单元新增/编辑重复单词 |
+| 2020 | 200 | 导入文件为空 | 上传文件为空、非 `.xlsx` 或文件中无有效数据行 |
+| 2021 | 200 | 导入文件格式不正确，请使用模板文件 | 文件无法解析或表头与模板不一致 |
 | 500 | 500 | 系统异常，请稍后重试 | 未预期异常 |
+
+批量导入校验失败时不抛异常，返回 `{ successCount: 0, failedCount, errors: [{ row, message }] }`，整批不写入；`row` 为 Excel 行号（含表头）。
 
 ### 7.3 接口列表
 
@@ -247,6 +324,16 @@ POST /api/auth/login
 | POST | `/api/auth/login` | 否 | `{ "username": "admin", "password": "123456" }` | `{ code, data: { token, user: { id, name, avatar, roles } }, message }` |
 | POST | `/api/auth/logout` | 是 | 无 | `{ code: 0, data: null, message: "success" }` |
 | GET | `/api/auth/me` | 是 | 无 | `{ code, data: { id, name, avatar, roles }, message }` |
+| GET/POST | `/api/admin/units` | ADMIN | 查询参数 `page,pageSize,subject,semester,keyword`；新增 `{ subject,textbookVersion,semester,unitNo,title,isCurrent,sortOrder,status }` | 分页单元列表 `{ list,total,page,pageSize }` / 新建单元 |
+| PUT/DELETE | `/api/admin/units/{id}` | ADMIN | 同上请求体 | 编辑结果 / 删除成功（有单词时拒绝） |
+| GET/POST | `/api/admin/vocabularies` | ADMIN | 查询参数 `unitId,keyword,page,pageSize`；新增单词字段 | 分页单词列表 / 新建单词 |
+| PUT/DELETE | `/api/admin/vocabularies/{id}` | ADMIN | 单词字段 | 编辑结果 / 删除成功（级联删学习记录） |
+| GET | `/api/admin/vocabularies/import-template` | ADMIN | 无 | `.xlsx` 附件（表头：单词/音标/词性/释义/例句/固定搭配/难度/音频地址（可选）） |
+| POST | `/api/admin/vocabularies/import` | ADMIN | multipart：`unitId` + `file`（`.xlsx`） | `{ successCount, failedCount, errors }`，有错误行整批不导入 |
+| GET | `/api/student/units` | STUDENT | 可空 `subject` | 启用单元列表（含 vocabularyCount / studiedCount / masteredCount） |
+| GET | `/api/student/units/{unitId}/vocabularies` | STUDENT | 无 | 单元单词列表（含当前学生 mastery / cardStatus / 听写次数 / lastStudyAt） |
+| POST | `/api/student/vocabularies/{id}/card` | STUDENT | `{ cardStatus: KNOWN/FUZZY/UNKNOWN }` | 学习状态 `{ vocabularyId, mastery, cardStatus, dictationCorrectCount, dictationWrongCount, lastStudyAt }` |
+| POST | `/api/student/vocabularies/{id}/dictation` | STUDENT | `{ answer }` | `{ correct, correctAnswer, mastery, dictationCorrectCount, dictationWrongCount }` |
 
 登录成功示例：
 
@@ -268,6 +355,8 @@ POST /api/auth/login
 
 - 认证请求头：`Authorization: Bearer <token>`
 - `UserInfoResponse.from(SysUser)` 将单个 `roleCode` 映射为 `roles` 数组，匹配前端用户结构；
+- 分页响应统一为 `{ list, total, page, pageSize }`，`pageSize` 上限 100；
+- 学生端身份（studentId）一律取 JWT 解析的 `LoginUser.id`，接口不接收前端传入的学生 ID；
 - 接口文档（dev）：Swagger UI `http://localhost:8080/swagger-ui.html`，OpenAPI JSON `http://localhost:8080/v3/api-docs`，文档中已配置 `bearerAuth` 安全方案。
 
 ## 8. 异常处理设计
@@ -286,7 +375,7 @@ POST /api/auth/login
 - 依赖注入统一使用构造器注入（`@RequiredArgsConstructor` 或显式构造）；
 - 接口返回 DTO（`record`），不直接暴露实体；
 - 提交前确认开发分支，未明确要求不自动提交；
-- 首版未保留单元测试文件，功能验证通过构建、启动与接口实测完成；后续可按需补充测试。
+- 当前未保留单元测试文件，功能验证通过构建、启动与接口实测完成；后续可按需补充测试。
 
 ## 10. 与前端联调
 
@@ -299,20 +388,23 @@ POST /api/auth/login
 
 ### 11.1 已验证
 
-- `./mvnw clean verify`：BUILD SUCCESS（首版无测试用例）；
+- `./mvnw clean verify`：BUILD SUCCESS（当前无测试用例，输出 No tests to run）；
 - `docker compose up -d`：`education-mysql` 启动并 healthy，端口 13306；
-- 启动后 Flyway 成功执行 2 个迁移，`education` 库建表并写入开发测试账号；
-- 接口实测：admin/student 登录成功，`/api/auth/me` 返回正确角色；错误密码返回 `1001`；无 token / 非法 token 返回 HTTP 401 JSON；参数校验返回 HTTP 400；CORS 预检通过；
-- 通过前端 Vite 5173 / 5175 代理登录成功。
+- 启动后 Flyway 成功执行 3 个迁移（V1 用户表、V2 开发种子、V3 单元/单词/学习记录），`education` 库建表并写入开发测试账号；
+- 登录/鉴权实测：admin/student 登录成功，`/api/auth/me` 返回正确角色；错误密码返回 `1001`；无 token / 非法 token 返回 HTTP 401 JSON；参数校验返回 HTTP 400；CORS 预检通过；
+- study 业务接口实测：单元新增/重复序号拦截（2002）/分页；单词新增/模板下载/模板导入成功/重复导入返回失败明细且不写入；学生端单元进度统计、记忆卡自评（mastery 0→1）、听音写词错误计数、听音写词正确（mastery 1→2）；
+- 角色隔离实测：学生访问 `/api/admin/**` 返回 403，管理员访问 `/api/student/**` 返回 403；通过前端 Vite 5173/5174/5175 代理登录与学习接口均成功。
 
 ### 11.2 已知限制与后续方向
 
-- **首版仅登录基座**：学生、家长（管理员）、课程等业务域尚未建设；
-- **无 RBAC 角色权限表 / 菜单表**：当前仅 `sys_user.role_code` 与 JWT 中角色声明，后续需求明确后通过 Flyway 迁移新增；
-- **无 Redis**：验证码、token 吊销黑名单、缓存等按需引入；
+- **v0.1 学习模块已落地**：9 学科平铺单元管理、英语单词 CRUD/Excel 导入、学生端单元/单词学习记录（记忆卡、听写）；非英语学科暂无学习内容（仅单元管理与占位）；
+- **待实现业务**：账号管理（创建/绑定/启停/改密重置）、家长-学生绑定、知识点/学习内容、题库、练习判分、错题本、复习引擎、每日任务、学情分析/家长报告；
+- **无 RBAC 角色权限表 / 菜单表**：当前仅 `sys_user.role_code`、JWT 角色声明与路径级 `hasRole` 校验，后续需求明确后通过 Flyway 迁移新增；
+- **无 Redis**：验证码、token 吊销黑名单、缓存等按需引入；退出登录为无状态空操作，仅前端清 token；
 - **JWT 无刷新机制**：有效期默认 7 天，过期后需重新登录；
+- **测试缺失**：后端单元测试文件已移除，当前无自动化测试；`./mvnw verify` 不执行测试用例；
 - **Flyway 版本提示**：当前 Spring Boot 管理的 Flyway 对 MySQL 8.4 提示“尚未测试”警告，迁移功能正常，后续升级 Flyway 可消除；
-- **未包含**：单元测试与集成测试代码、Maven 多模块拆分、微服务/网关/注册中心、CI 流水线、Docker 镜像构建、错误监控。
+- **未包含**：Maven 多模块拆分、微服务/网关/注册中心、CI 流水线、Docker 镜像构建、错误监控、Redis/文件存储。
 
 ## 12. 关键设计决策记录
 
@@ -327,3 +419,8 @@ POST /api/auth/login
 | 密码存储 | BCrypt | 行业标准，避免明文与可逆加密 |
 | 错误响应 | 统一 `{ code, data, message }` | 与前端请求层约定一致，业务失败与 HTTP 状态分离 |
 | 角色设计 | ADMIN（家长/管理员）与 STUDENT | 家长即管理员，不单独设 PARENT 角色；学生 PC/H5 共用 STUDENT |
+| 学科模型 | subject 字符串平铺 9 学科，不做文理分类 | 单元通过 `(subject, textbook_version, semester, unit_no)` 唯一；前端 9 学科常量平铺筛选；后续可升级学科字典 |
+| 内容范围 | v0.1 英语单词先行，其他学科仅单元占位 | 先跑通「内容生产 → 英语单词学习」闭环，再按 PRD v0.2 泛化到知识点与第二学科 |
+| 单词导入 | Apache POI 解析 `.xlsx`，整批校验、全部通过才写入 | 有错误行返回行号+原因且不写入，避免半成功脏数据 |
+| 掌握度规则 | 记忆卡 KNOWN → mastery>=1；听写正确 → mastery>=2；不做自动降级 | 单端先以简单确定性规则落地，复习引擎与加权规则后续统一设计 |
+| 学生数据范围 | 学生接口只读取 JWT 中的 userId 作为 studentId | 不信任前端传参，防止越权查看他人学习记录 |
