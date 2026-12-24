@@ -72,7 +72,7 @@ docker compose ps
 - 角色越权（学生访问 `/api/admin/**` 或管理员访问 `/api/student/**`）：HTTP 403
 - 参数校验错误：HTTP 400，`code = 400`
 - 业务失败（如登录失败）：HTTP 200，`code = 1001`，`message = "账号或密码错误"`；内容模块业务码 2xxx（2001 单元不存在、2002 单元序号重复、2003 单元下有单词、2010 单词不存在、2011 单词重复、2020/2021 导入文件问题）
-- CORS 允许：`http://localhost:5173`、`http://localhost:5174`、`http://localhost:5175`
+- CORS 允许：`http://localhost:1768`、`http://localhost:1769`、`http://localhost:1770`
 
 接口文档（启动后）：
 
